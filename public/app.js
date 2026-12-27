@@ -431,7 +431,7 @@ function updateSourceBar(idx) {
 function switchSource(dir) {
   const sources = STREAM_SOURCES[playerCurrentType] || STREAM_SOURCES.movie;
   const newIdx = playerSourceIndex + dir;
-  if (newIdx < 0 || newIdx >= sources.length) return;
+  if (newIdx < 0 || newIdx >= sources.length || playerCurrentId == null) return;
   playerSourceIndex = newIdx;
   if (dir) localStorage.setItem('ng_source', newIdx);
   playerAutoSwitching = false;
@@ -486,100 +486,49 @@ function clearSourceTimers() {
 
 function loadSourceAuto(id, type, season, episode, idx) {
   const sources = STREAM_SOURCES[type] || STREAM_SOURCES.movie;
-
-  if (idx >= sources.length) {
-    setPlayerError();
-    return;
-  }
-
-  const src     = sources[idx];
-  const frame   = document.getElementById('playerFrame');
+  const frame = document.getElementById('playerFrame');
   const loading = document.getElementById('playerLoading');
-
-  sourceSuccessFlag = false;
   clearSourceTimers();
-  resetPlayerRing();
-  loading.classList.remove('hidden');
-
-  if (idx === 0) {
-    setPlayerStatus('Sedang memilih sumber terbaik...', 'Harap tunggu sebentar');
-  } else {
-    const msgs = ['Mencoba sumber lain...', 'Mengalihkan ke sumber cadangan...'];
-    setPlayerStatus(msgs[Math.min(idx - 1, msgs.length - 1)], `Sumber ${idx + 1} dari ${sources.length}`);
+  if (frame._loadHandler) {
+    frame.removeEventListener('load', frame._loadHandler);
+    frame._loadHandler = null;
   }
-
-  const url = type === 'tv' ? src.url(id, season, episode) : src.url(id);
-
-  // Bersihkan state lama
-  frame.src = 'about:blank';
   if (frame._msgCleanups) {
     frame._msgCleanups.forEach(fn => window.removeEventListener('message', fn));
     frame._msgCleanups = [];
   }
-
-  const tryNext = () => {
-    if (sourceSuccessFlag) return;
-    const nextIdx = idx + 1;
-    playerSourceIndex = nextIdx;
-    updateSourceBar(nextIdx);
-    loadSourceAuto(id, type, season, episode, nextIdx);
-  };
-
-  // ============================================================
-  // STRATEGI: Dual-channel detection
-  //
-  // 1. postMessage: kalau player kirim pesan → langsung sukses (no wait)
-  // 2. Timeout fallback: kalau tidak ada postMessage dalam TIMEOUT_MS → tryNext()
-  //
-  // Nilai TIMEOUT_MS dipilih berdasarkan behavior nyata:
-  //  - Player yang sukses biasanya kirim postMessage dalam 1-4 detik
-  //  - Error page tidak pernah kirim postMessage
-  //  - Timeout 6 detik: cukup sabar untuk koneksi lambat, cukup cepat untuk UX
-  // ============================================================
-  const TIMEOUT_MS = 8000;
-
-  const onMessage = (e) => {
-    if (sourceSuccessFlag) return;
-    // Terima postMessage dari domain manapun yang bukan same-origin
-    // Jangan filter per-domain — banyak player pakai subdomain/CDN berbeda
-    if (e.origin === window.location.origin) return;
-    sourceSuccessFlag = true;
+  if (idx >= sources.length) { setPlayerError(); return; }
+  sourceSuccessFlag = false;
+  resetPlayerRing();
+  loading.classList.remove('hidden');
+  setPlayerStatus('Memuat sumber...', `Sumber ${idx + 1} dari ${sources.length}`);
+  const src = sources[idx];
+  const url = type === 'tv' ? src.url(id, season, episode) : src.url(id);
+  const expectedOrigin = new URL(url).origin;
+  frame.src = 'about:blank';
+  // A cross-origin iframe load does not prove playback succeeded.
+  const onFrameLoad = () => {
+    if (frame.src === 'about:blank') return;
+    frame.removeEventListener('load', onFrameLoad);
+    frame._loadHandler = null;
     clearSourceTimers();
-    window.removeEventListener('message', onMessage);
-    if (frame._msgCleanups) {
-      frame._msgCleanups = frame._msgCleanups.filter(fn => fn !== onMessage);
-    }
     loading.classList.add('hidden');
   };
-
+  frame._loadHandler = onFrameLoad;
+  frame.addEventListener('load', onFrameLoad);
+  const onMessage = (e) => {
+    if (e.source !== frame.contentWindow || e.origin !== expectedOrigin) return;
+    // Do not interpret arbitrary messages as successful playback.
+  };
   window.addEventListener('message', onMessage);
-  if (!frame._msgCleanups) frame._msgCleanups = [];
-  frame._msgCleanups.push(onMessage);
-
-  setTimeout(() => {
-    if (!document.getElementById('playerModal').classList.contains('open')) return;
-    frame.src = url;
-
-    // Tambahan: sembunyikan loading saat iframe selesai load (fallback dari postMessage)
-    const onFrameLoad = () => {
-      frame.removeEventListener('load', onFrameLoad);
-      if (!sourceSuccessFlag && frame.src !== 'about:blank') {
-        sourceSuccessFlag = true;
-        clearSourceTimers();
-        window.removeEventListener('message', onMessage);
-        loading.classList.add('hidden');
-      }
-    };
-    frame.addEventListener('load', onFrameLoad);
-
-    sourceRetryTimer = setTimeout(() => {
-      if (!sourceSuccessFlag) {
-        frame.removeEventListener('load', onFrameLoad);
-        window.removeEventListener('message', onMessage);
-        tryNext();
-      }
-    }, TIMEOUT_MS);
-  }, 300);
+  frame._msgCleanups = [onMessage];
+  frame.src = url;
+  // If loading stalls, let the viewer choose another source.
+  sourceRetryTimer = setTimeout(() => {
+    if (loading.classList.contains('hidden')) return;
+    loading.classList.add('hidden');
+    showToast('Sumber lambat. Coba sumber lain.', 'error');
+  }, 12000);
 }
 
 // (duplicate switchSource removed — handled by the one above)
@@ -799,7 +748,7 @@ function toggleAdblock() {
   adblock = !adblock;
   localStorage.setItem('ng_adblock', adblock ? 'on' : 'off');
   applyAdblock();
-  switchSource(0); // muat ulang sumber yang sama
+  if (document.getElementById('playerModal').classList.contains('open')) switchSource(0);
   showToast(adblock ? 'Pop-up iklan diblokir' : 'Blokir iklan dimatikan');
 }
 
