@@ -1,19 +1,30 @@
 name: Unzip
+
 on:
   push:
-    paths: ['*.zip']
+    paths:
+      - '*.zip'
+
 permissions:
   contents: write
+
 jobs:
   unzip:
     runs-on: ubuntu-latest
+
     steps:
       - uses: actions/checkout@v4
-      - run: |
-          for f in *.zip; do unzip -o "$f"; rm "$f"; done
-          if [ -d NG-nihhh-main ]; then cp -a NG-nihhh-main/. . && rm -rf NG-nihhh-main; fi
-          git config user.name github-actions
-          git config user.email github-actions@github.com
+
+      - name: Extract ZIP
+        run: |
+          for f in *.zip; do
+            [ -f "$f" ] || continue
+            unzip -o "$f"
+            rm "$f"
+          done
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
-          git commit -m "Ekstrak zip"
+          git diff --cached --quiet || git commit -m "Extract NG Nonton"
           git push
